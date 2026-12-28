@@ -1,6 +1,4 @@
-import glob
 import gzip
-import json
 import os
 import shutil
 import signal
@@ -8,7 +6,7 @@ import subprocess
 import tempfile
 import threading
 from datetime import datetime
-from typing import List, Optional, Tuple
+from typing import Optional
 from urllib.parse import urlparse
 
 from fastapi import (
@@ -22,14 +20,28 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel
 
 from src.admins.schemas import Admin
 from src.db_config import SQLALCHEMY_DATABASE_URL
 from src.logger import logger
+from src.system.backup_service import (
+    _run_pg_dump_to_file,
+    export_via_sqlalchemy,
+    find_pg_tool,
+    generate_backup_file,
+    is_gzip_file as _is_gzip_file,
+    remove_file_silently as _remove_file_silently,
+)
 from src.system.maintenance import (
     LOG_TABLES,
     cleanup_database_logs,
     get_database_stats,
+)
+from src.system.telegram_backup import (
+    get_telegram_backup_settings,
+    save_telegram_backup_settings,
+    send_backup_to_telegram,
 )
 from src.system.version_manager import version_manager
 from src.utils.jwt import get_admin_payload
@@ -37,80 +49,21 @@ from src.utils.jwt import get_admin_payload
 router = APIRouter()
 
 
-def _remove_file_silently(path: str):
-    if path and os.path.exists(path):
-        try:
-            os.remove(path)
-        except Exception as e:
-            logger.warning(f"Failed to remove temporary file {path}: {e}")
+class TelegramBackupSettingsPayload(BaseModel):
+    enabled: bool = False
+    bot_token: str = ""
+    chat_id: str = ""
+    interval_value: int = 6
+    interval_unit: str = "hours"
+    include_logs: bool = False
+    compress: bool = True
 
 
-def _is_gzip_file(path: str) -> bool:
-    try:
-        with open(path, "rb") as f:
-            return f.read(2) == b"\x1f\x8b"
-    except Exception:
-        return False
-
-
-def _run_pg_dump_to_file(
-    cmd: List[str],
-    env: dict,
-    output_file_path: str,
-    compress: bool,
-    timeout: int = 300,
-) -> Tuple[bool, str]:
-    """Stream pg_dump stdout directly to disk (optionally gzip-compressed)."""
-    stderr_chunks: List[bytes] = []
-    bytes_written = 0
-
-    proc = subprocess.Popen(
-        cmd,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-
-    def _drain_stderr():
-        if proc.stderr:
-            while True:
-                chunk = proc.stderr.read(65536)
-                if not chunk:
-                    break
-                stderr_chunks.append(chunk)
-
-    stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
-    stderr_thread.start()
-
-    try:
-        opener = (
-            (lambda p: gzip.open(p, "wb", compresslevel=6))
-            if compress
-            else (lambda p: open(p, "wb"))
-        )
-        with opener(output_file_path) as out:
-            assert proc.stdout is not None
-            while True:
-                chunk = proc.stdout.read(1024 * 1024)
-                if not chunk:
-                    break
-                out.write(chunk)
-                bytes_written += len(chunk)
-
-        proc.wait(timeout=timeout)
-        stderr_thread.join(timeout=5)
-        stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace").strip()
-
-        if proc.returncode == 0 and bytes_written > 0:
-            return True, stderr_text
-        return False, stderr_text or f"pg_dump exited with code {proc.returncode}"
-    except Exception as e:
-        try:
-            proc.kill()
-            proc.wait(timeout=5)
-        except Exception:
-            pass
-        return False, str(e)
+class TelegramBackupTestPayload(BaseModel):
+    bot_token: Optional[str] = None
+    chat_id: Optional[str] = None
+    include_logs: Optional[bool] = None
+    compress: Optional[bool] = None
 
 
 @router.get("/version")
@@ -137,112 +90,6 @@ def verify_admin_token(request: Request, token: Optional[str] = Query(None)):
     if not payload:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
     return payload
-
-
-def find_pg_tool(name: str) -> Optional[str]:
-    """Locate PostgreSQL utility (pg_dump, psql) anywhere on the system."""
-    p = shutil.which(name)
-    if p:
-        return p
-    for candidate in [
-        f"/usr/bin/{name}",
-        f"/usr/local/bin/{name}",
-        f"/bin/{name}",
-        f"/opt/elora-vpn/venv/bin/{name}",
-    ]:
-        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-            return candidate
-    matches = glob.glob(f"/usr/lib/postgresql/*/bin/{name}")
-    if matches:
-        return sorted(matches)[-1]
-    return None
-
-
-def _format_sql_value(item) -> str:
-    if item is None:
-        return "NULL"
-    if isinstance(item, bool):
-        return "TRUE" if item else "FALSE"
-    if isinstance(item, (int, float)):
-        return str(item)
-    if isinstance(item, (dict, list)):
-        escaped = json.dumps(item).replace("'", "''")
-        return f"'{escaped}'"
-    if hasattr(item, "isoformat"):
-        return f"'{item.isoformat()}'"
-    escaped = str(item).replace("'", "''")
-    return f"'{escaped}'"
-
-
-def export_via_sqlalchemy(
-    output_file_path: str,
-    include_logs: bool = False,
-    compress: bool = False,
-):
-    """Reliable pure-Python database exporter streaming rows in batches."""
-    from sqlalchemy import inspect, text
-    from src.database import engine
-
-    inspector = inspect(engine)
-    table_names = inspector.get_table_names()
-    excluded = set() if include_logs else set(LOG_TABLES)
-
-    opener = (
-        (lambda p: gzip.open(p, "wt", encoding="utf-8", compresslevel=6))
-        if compress
-        else (lambda p: open(p, "w", encoding="utf-8"))
-    )
-
-    with opener(output_file_path) as out:
-        out.write("-- BESTPRIME V2RAY Database Backup\n")
-        out.write(f"-- Generated: {datetime.utcnow().isoformat()} UTC\n")
-        if excluded:
-            out.write(f"-- Excluded log tables data: {', '.join(sorted(excluded))}\n")
-        out.write("\nSET session_replication_role = 'replica';\n\n")
-
-        with engine.connect() as conn:
-            for table in table_names:
-                cols = [col["name"] for col in inspector.get_columns(table)]
-                if not cols:
-                    continue
-                quoted_cols = ", ".join([f'"{c}"' for c in cols])
-                out.write(f'TRUNCATE TABLE "{table}" CASCADE;\n')
-
-                if table in excluded:
-                    out.write(f'-- Skipped log data for "{table}"\n\n')
-                    continue
-
-                result = conn.execute(text(f'SELECT {quoted_cols} FROM "{table}"'))
-                while True:
-                    batch = result.fetchmany(500)
-                    if not batch:
-                        break
-                    val_rows = [
-                        f"  ({', '.join(_format_sql_value(item) for item in row)})"
-                        for row in batch
-                    ]
-                    out.write(
-                        f'INSERT INTO "{table}" ({quoted_cols}) VALUES\n'
-                        + ",\n".join(val_rows)
-                        + ";\n"
-                    )
-                out.write("\n")
-
-            # Sequence reset for serial/auto-increment columns
-            for table in table_names:
-                pk_constraint = inspector.get_pk_constraint(table)
-                pks = pk_constraint.get("constrained_columns", [])
-                if pks and len(pks) == 1:
-                    pk = pks[0]
-                    out.write("DO $$ BEGIN\n")
-                    seq_cmd = (
-                        "  PERFORM setval(pg_get_serial_sequence('\"{}\"', '{}'), "
-                        "COALESCE((SELECT MAX(\"{}\") FROM \"{}\"), 1), true);\n"
-                    ).format(table, pk, pk, table)
-                    out.write(seq_cmd)
-                    out.write("EXCEPTION WHEN OTHERS THEN NULL;\nEND $$;\n\n")
-
-            out.write("SET session_replication_role = 'origin';\n")
 
 
 def import_via_sqlalchemy(input_file_path: str):
@@ -284,9 +131,17 @@ def database_stats(admin: Admin = Depends(Admin.get_current)):
 @router.post("/cleanup-logs")
 @router.post("/system/cleanup-logs")
 def cleanup_logs(
-    traffic_days: int = Query(7, ge=0, description="Keep last N days of traffic history (0 = clear all)"),
-    monitoring_days: int = Query(7, ge=0, description="Keep last N days of monitoring results (0 = clear all)"),
-    notification_days: int = Query(30, ge=0, description="Keep last N days of sent/failed notifications (0 = clear all)"),
+    traffic_days: int = Query(
+        7, ge=0, description="Keep last N days of traffic history (0 = clear all)"
+    ),
+    monitoring_days: int = Query(
+        7, ge=0, description="Keep last N days of monitoring results (0 = clear all)"
+    ),
+    notification_days: int = Query(
+        30,
+        ge=0,
+        description="Keep last N days of sent/failed notifications (0 = clear all)",
+    ),
     vacuum: bool = Query(True, description="Run VACUUM ANALYZE on PostgreSQL log tables"),
     admin: Admin = Depends(Admin.get_current),
 ):
@@ -302,6 +157,63 @@ def cleanup_logs(
         return result
     except Exception as e:
         logger.error(f"Manual log cleanup failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/telegram-backup")
+@router.get("/system/telegram-backup")
+def get_telegram_backup_config(admin: Admin = Depends(Admin.get_current)):
+    """Get current Telegram auto-backup settings and schedule status."""
+    try:
+        return get_telegram_backup_settings()
+    except Exception as e:
+        logger.error(f"Failed to load Telegram backup settings: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/telegram-backup")
+@router.post("/system/telegram-backup")
+def update_telegram_backup_config(
+    body: TelegramBackupSettingsPayload,
+    admin: Admin = Depends(Admin.get_current),
+):
+    """Save Telegram auto-backup settings and update schedule immediately."""
+    try:
+        return save_telegram_backup_settings(
+            enabled=body.enabled,
+            bot_token=body.bot_token,
+            chat_id=body.chat_id,
+            interval_value=body.interval_value,
+            interval_unit=body.interval_unit,
+            include_logs=body.include_logs,
+            compress=body.compress,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(f"Failed to save Telegram backup settings: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/telegram-backup/test")
+@router.post("/system/telegram-backup/test")
+def test_telegram_backup(
+    body: Optional[TelegramBackupTestPayload] = None,
+    admin: Admin = Depends(Admin.get_current),
+):
+    """Generate a live backup and send it immediately to Telegram to verify settings."""
+    try:
+        return send_backup_to_telegram(
+            bot_token=body.bot_token if body else None,
+            chat_id=body.chat_id if body else None,
+            include_logs=body.include_logs if body else None,
+            compress=body.compress if body else None,
+            is_manual_test=True,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(f"Manual Telegram backup test failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -324,104 +236,14 @@ def download_backup(
         f"Admin initiated database backup (include_logs={include_logs}, compress={compress})"
     )
 
-    parsed = urlparse(SQLALCHEMY_DATABASE_URL)
-    db_name = parsed.path.lstrip("/")
-    db_user = parsed.username or "elora"
-    db_host = parsed.hostname or "localhost"
-    db_port = str(parsed.port or 5432)
-    db_pass = parsed.password or ""
-
-    env = os.environ.copy()
-    if db_pass:
-        env["PGPASSWORD"] = db_pass
-
-    timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
-    ext = "sql.gz" if compress else "sql"
-    backup_filename = f"elora_backup_{timestamp}.{ext}"
-    temp_dir = tempfile.gettempdir()
-    backup_file_path = os.path.join(temp_dir, backup_filename)
-
-    exclude_flags: List[str] = []
-    if not include_logs:
-        for tbl in LOG_TABLES:
-            exclude_flags.append(f"--exclude-table-data=*.{tbl}")
-
-    # 1. Try pg_dump first if available
-    pg_dump_bin = find_pg_tool("pg_dump")
-    dump_success = False
-
-    if pg_dump_bin:
-        base_flags = [
-            "--clean",
-            "--if-exists",
-            "--no-owner",
-            "--no-privileges",
-            *exclude_flags,
-        ]
-        direct_cmd = [
-            pg_dump_bin,
-            "-h",
-            db_host,
-            "-p",
-            db_port,
-            "-U",
-            db_user,
-            *base_flags,
-            db_name,
-        ]
-        ok, err = _run_pg_dump_to_file(
-            direct_cmd, env=env, output_file_path=backup_file_path, compress=compress
+    try:
+        backup_file_path, backup_filename = generate_backup_file(
+            include_logs=include_logs,
+            compress=compress,
         )
-        if ok:
-            dump_success = True
-            logger.info(
-                f"Backup generated via pg_dump ({os.path.getsize(backup_file_path)} bytes)"
-            )
-        else:
-            logger.warning(f"Direct pg_dump failed: {err}")
-            # 1b. Try local postgres superuser if running on the DB server
-            sudo_bin = shutil.which("sudo")
-            if sudo_bin and db_host in ("localhost", "127.0.0.1", ""):
-                sudo_cmd = [
-                    sudo_bin,
-                    "-n",
-                    "-u",
-                    "postgres",
-                    pg_dump_bin,
-                    *base_flags,
-                    db_name,
-                ]
-                ok2, err2 = _run_pg_dump_to_file(
-                    sudo_cmd,
-                    env=os.environ.copy(),
-                    output_file_path=backup_file_path,
-                    compress=compress,
-                )
-                if ok2:
-                    dump_success = True
-                    logger.info(
-                        f"Backup generated via postgres superuser pg_dump ({os.path.getsize(backup_file_path)} bytes)"
-                    )
-                else:
-                    logger.warning(f"Superuser pg_dump failed: {err2}")
-
-    # 2. Seamless fallback to pure-Python SQLAlchemy export
-    if not dump_success:
-        try:
-            logger.info("Exporting database backup via SQLAlchemy engine fallback...")
-            export_via_sqlalchemy(
-                backup_file_path,
-                include_logs=include_logs,
-                compress=compress,
-            )
-            dump_success = True
-            logger.info(
-                f"Backup generated via SQLAlchemy engine ({os.path.getsize(backup_file_path)} bytes)"
-            )
-        except Exception as e:
-            logger.error(f"SQLAlchemy export failed: {e}")
-            _remove_file_silently(backup_file_path)
-            raise HTTPException(status_code=500, detail=f"Backup generation failed: {str(e)}")
+    except Exception as e:
+        logger.error(f"Backup generation failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
     background_tasks.add_task(_remove_file_silently, backup_file_path)
 
@@ -466,6 +288,7 @@ async def restore_backup(
     uploaded_file_path = os.path.join(temp_dir, f"restore_upload_{stamp}.bin")
     sql_file_path = os.path.join(temp_dir, f"restore_{stamp}.sql")
     temp_files = [uploaded_file_path, sql_file_path]
+    scheduler_paused = False
 
     try:
         with open(uploaded_file_path, "wb") as f:
@@ -474,7 +297,6 @@ async def restore_backup(
         if os.path.getsize(uploaded_file_path) < 10:
             raise HTTPException(status_code=400, detail="Uploaded file is empty")
 
-        # Transparently decompress gzip-compressed backups (.sql.gz or gzipped .sql)
         if _is_gzip_file(uploaded_file_path):
             try:
                 with gzip.open(uploaded_file_path, "rb") as gz_in, open(
@@ -490,12 +312,13 @@ async def restore_backup(
             sql_file_path = uploaded_file_path
 
         if os.path.getsize(sql_file_path) < 10:
-            raise HTTPException(status_code=400, detail="Decompressed backup file is empty")
+            raise HTTPException(
+                status_code=400, detail="Decompressed backup file is empty"
+            )
 
         restore_success = False
         psql_bin = find_pg_tool("psql")
         sudo_bin = shutil.which("sudo")
-        scheduler_paused = False
 
         # Pause background jobs & close idle DB connections to avoid lock waits during DROP/CREATE TABLE
         try:
@@ -597,7 +420,7 @@ async def restore_backup(
             restore_success = True
             logger.info("Database restored successfully via SQLAlchemy engine")
 
-        # Ensure permissions and schema rights for the application user
+        # Ensure permissions and ownership for the application user
         if psql_bin and sudo_bin and db_host in ("localhost", "127.0.0.1", ""):
             try:
                 safe_db_user = db_user.replace("'", "''")
@@ -649,7 +472,6 @@ async def restore_backup(
 
         logger.info("Database restore process finished successfully")
 
-        # Automatically schedule reload 2.5 seconds after returning HTTP response
         def delayed_restart():
             import time
 
@@ -667,7 +489,7 @@ async def restore_backup(
             }
         )
     except HTTPException:
-        if "scheduler_paused" in locals() and scheduler_paused:
+        if scheduler_paused:
             try:
                 from src import scheduler
 
@@ -676,7 +498,7 @@ async def restore_backup(
                 pass
         raise
     except Exception as e:
-        if "scheduler_paused" in locals() and scheduler_paused:
+        if scheduler_paused:
             try:
                 from src import scheduler
 
