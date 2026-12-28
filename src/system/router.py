@@ -563,6 +563,7 @@ async def restore_backup(
         # Ensure permissions and schema rights for the application user
         if psql_bin and sudo_bin and db_host in ("localhost", "127.0.0.1", ""):
             try:
+                safe_db_user = db_user.replace("'", "''")
                 subprocess.run(
                     [
                         sudo_bin,
@@ -578,7 +579,14 @@ async def restore_backup(
                             f'GRANT ALL PRIVILEGES ON DATABASE "{db_name}" TO "{db_user}"; '
                             f'GRANT ALL ON SCHEMA public TO "{db_user}"; '
                             f'GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO "{db_user}"; '
-                            f'GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO "{db_user}";'
+                            f'GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO "{db_user}"; '
+                            "DO $$ DECLARE r RECORD; BEGIN "
+                            "FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP "
+                            f"EXECUTE 'ALTER TABLE public.' || quote_ident(r.tablename) || ' OWNER TO ' || quote_ident('{safe_db_user}'); "
+                            "END LOOP; "
+                            "FOR r IN SELECT sequence_name FROM information_schema.sequences WHERE sequence_schema = 'public' LOOP "
+                            f"EXECUTE 'ALTER SEQUENCE public.' || quote_ident(r.sequence_name) || ' OWNER TO ' || quote_ident('{safe_db_user}'); "
+                            "END LOOP; END $$;"
                         ),
                     ],
                     capture_output=True,
