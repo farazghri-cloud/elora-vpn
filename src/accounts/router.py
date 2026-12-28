@@ -193,6 +193,28 @@ def get_accounts_report(
     return AccountsReport(active=active_accounts[1], total=total)
 
 
+@router.get("/accounts/disabled/count", tags=["Account"])
+def get_disabled_accounts_count(
+    db: Session = Depends(get_db),
+    admin: Admin = Depends(Admin.get_current),
+):
+    disabled_count = service.count_disabled_accounts(db=db)
+    return {"disabled": disabled_count}
+
+
+@router.delete("/accounts/disabled", tags=["Account"])
+def delete_all_disabled_accounts(
+    db: Session = Depends(get_db),
+    admin: Admin = Depends(Admin.get_current),
+):
+    deleted_count = service.remove_all_disabled_accounts(db=db)
+    logger.info(f"Admin deleted {deleted_count} disabled accounts")
+    return {
+        "deleted": deleted_count,
+        "message": f"{deleted_count} disabled accounts deleted successfully",
+    }
+
+
 @router.get(
     "/accounts/report_used_traffic",
     tags=["Account"],
