@@ -347,6 +347,46 @@ def remove_account(db: Session, db_account: Account):
     return db_account
 
 
+def count_disabled_accounts(db: Session) -> int:
+    return db.query(Account).filter(Account.enable == False).count()  # noqa: E712
+
+
+def remove_all_disabled_accounts(db: Session) -> int:
+    """Safely delete all disabled accounts (enable=False) without touching active accounts."""
+    disabled_ids = [
+        row[0]
+        for row in db.query(Account.id).filter(Account.enable == False).all()  # noqa: E712
+    ]
+    if not disabled_ids:
+        return 0
+
+    from src.commerce.models import Order
+
+    chunk_size = 500
+    deleted_total = 0
+    for i in range(0, len(disabled_ids), chunk_size):
+        chunk = disabled_ids[i : i + chunk_size]
+        # Preserve financial order history by detaching account_id instead of failing FK constraints
+        db.query(Order).filter(Order.account_id.in_(chunk)).update(
+            {Order.account_id: None}, synchronize_session=False
+        )
+        db.query(Notification).filter(Notification.account_id.in_(chunk)).delete(
+            synchronize_session=False
+        )
+        db.query(AccountUsedTraffic).filter(
+            AccountUsedTraffic.account_id.in_(chunk)
+        ).delete(synchronize_session=False)
+        deleted_total += (
+            db.query(Account)
+            .filter(Account.id.in_(chunk), Account.enable == False)  # noqa: E712
+            .delete(synchronize_session=False)
+            or 0
+        )
+
+    db.commit()
+    return deleted_total
+
+
 def get_account(db: Session, account_id: int):
     return db.query(Account).filter(Account.id == account_id).first()
 
