@@ -170,32 +170,78 @@ def sub(
                 if hasattr(inbound_config.finger_print, "value")
                 else str(inbound_config.finger_print)
             )
-
-            link = xray.generate_vless_config(
-                address=inbound_address,
-                network_type=network_val,
-                port=inbound_config.port,
-                uuid=uuid,
-                host=inbound_config.host,
-                sni=inbound_config.sni,
-                fp=fp_val,
-                path=inbound_config.path,
-                security=security_val,
-                sid=inbound_config.sid,
-                pbk=inbound_config.pbk,
-                spx=inbound_config.spx,
-                flow=(
-                    inbound_config.inbound.flow.value
-                    if inbound_config.inbound.flow
-                    else None
-                ),
-                remark=remark,
-                alpns=inbound_config.alpns,
+            config_type_val = (
+                inbound_config.type.value
+                if hasattr(inbound_config.type, "value")
+                else str(inbound_config.type or "vless")
+            ).lower()
+            inbound_type_val = (
+                inbound_config.inbound.type.value
+                if hasattr(inbound_config.inbound.type, "value")
+                else str(inbound_config.inbound.type or "vless")
+            ).lower()
+            protocol_val = (
+                config_type_val if config_type_val != "vless" else inbound_type_val
             )
+
+            if protocol_val == "vmess":
+                link = xray.generate_vmess_config(
+                    address=inbound_address,
+                    network_type=network_val,
+                    port=inbound_config.port,
+                    uuid=uuid,
+                    host=inbound_config.host,
+                    sni=inbound_config.sni,
+                    fp=fp_val,
+                    path=inbound_config.path,
+                    security=security_val,
+                    remark=remark,
+                    alpns=inbound_config.alpns,
+                )
+            elif protocol_val == "trojan":
+                link = xray.generate_trojan_config(
+                    address=inbound_address,
+                    network_type=network_val,
+                    port=inbound_config.port,
+                    password=uuid,
+                    host=inbound_config.host,
+                    sni=inbound_config.sni,
+                    fp=fp_val,
+                    path=inbound_config.path,
+                    security=security_val,
+                    sid=inbound_config.sid,
+                    pbk=inbound_config.pbk,
+                    spx=inbound_config.spx,
+                    remark=remark,
+                    alpns=inbound_config.alpns,
+                )
+            else:
+                link = xray.generate_vless_config(
+                    address=inbound_address,
+                    network_type=network_val,
+                    port=inbound_config.port,
+                    uuid=uuid,
+                    host=inbound_config.host,
+                    sni=inbound_config.sni,
+                    fp=fp_val,
+                    path=inbound_config.path,
+                    security=security_val,
+                    sid=inbound_config.sid,
+                    pbk=inbound_config.pbk,
+                    spx=inbound_config.spx,
+                    flow=(
+                        inbound_config.inbound.flow.value
+                        if inbound_config.inbound.flow
+                        else None
+                    ),
+                    remark=remark,
+                    alpns=inbound_config.alpns,
+                )
             rows.append(link)
             nodes_info.append(
                 {
                     "remark": remark,
+                    "protocol": protocol_val,
                     "network": network_val,
                     "security": security_val,
                     "port": inbound_config.port,

@@ -196,6 +196,7 @@ class MHSANAEI:
         ip_limit: int = 0,
         flow: str = "",
         enable: bool = True,
+        inbound_type: str = "",
     ):
 
         try:
@@ -214,6 +215,7 @@ class MHSANAEI:
                 uuid,
                 ip_limit=ip_limit,
                 flow=flow,
+                inbound_type=inbound_type,
             )
 
             logger.debug(f"Final payload to add client is: {payload_add_client}")
@@ -249,6 +251,7 @@ class MHSANAEI:
         flow: str = "",
         expire_time: int = 0,
         enable: bool = True,
+        inbound_type: str = "",
     ):
         try:
             headers = {"Content-type": "application/json", "Accept": "text/plain"}
@@ -266,6 +269,7 @@ class MHSANAEI:
                 uuid,
                 ip_limit=ip_limit,
                 flow=flow,
+                inbound_type=inbound_type,
             )
 
             logger.debug(f"Final payload to update is: {payload_add_client}")
@@ -301,23 +305,45 @@ class MHSANAEI:
         uuid: str,
         ip_limit: int = 0,
         flow: str = "",
+        inbound_type: str = "",
     ) -> object:
         """
         :param data_limit Data Limit
         :rtype: object
         """
-        client = {
-            "id": uuid,
-            "flow": flow,
-            "alterId": 0,
-            "email": email,
-            "limitIp": ip_limit,
-            "totalGB": data_limit,
-            "expiryTime": expire_time,
-            "enable": enable,
-            "tgId": "",
-            "subId": "",
-        }
+        flow_val = flow.value if hasattr(flow, "value") else (flow or "")
+        protocol = (
+            inbound_type.value
+            if hasattr(inbound_type, "value")
+            else str(inbound_type or "")
+        ).lower()
+
+        if protocol == "vmess":
+            client = {
+                "id": uuid,
+                "security": "auto",
+                "alterId": 0,
+                "email": email,
+                "limitIp": ip_limit,
+                "totalGB": data_limit,
+                "expiryTime": expire_time,
+                "enable": enable,
+                "tgId": "",
+                "subId": "",
+            }
+        else:
+            client = {
+                "id": uuid,
+                "flow": flow_val,
+                "alterId": 0,
+                "email": email,
+                "limitIp": ip_limit,
+                "totalGB": data_limit,
+                "expiryTime": expire_time,
+                "enable": enable,
+                "tgId": "",
+                "subId": "",
+            }
         clients = [client]
         clients_object = {"clients": clients}
         payload_add_client = json.dumps(

@@ -104,7 +104,8 @@ def update_client_in_all_inbounds(db, db_account: Account, enable: bool = False)
                 uuid=db_account.uuid,
                 enable=enable,
                 ip_limit=db_account.ip_limit,
-                flow=inbound.flow,
+                flow=inbound.flow.value if inbound.flow else "",
+                inbound_type=inbound.type,
             )
 
         else:
@@ -174,7 +175,8 @@ def clean_up_inbounds():
                                 uuid=uuid,
                                 enable=False,
                                 ip_limit=account.ip_limit,
-                                flow=inbound.flow,
+                                flow=inbound.flow.value if inbound.flow else "",
+                                inbound_type=inbound.type,
                             )
 
                         if account.enable and not enable:
@@ -187,7 +189,8 @@ def clean_up_inbounds():
                                 uuid=uuid,
                                 enable=True,
                                 ip_limit=account.ip_limit,
-                                flow=inbound.flow,
+                                flow=inbound.flow.value if inbound.flow else "",
+                                inbound_type=inbound.type,
                             )
 
                     if (
@@ -275,6 +278,7 @@ def sync_new_accounts():
                         uuid=account.uuid,
                         flow=inbound.flow.value if inbound.flow else "",
                         ip_limit=account.ip_limit,
+                        inbound_type=inbound.type,
                     )
         end = datetime.utcnow().timestamp()
         logger.info(f"End Sync new accounts in all Inbounds in {end - start} Sec")
