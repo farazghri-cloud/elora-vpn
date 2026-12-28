@@ -124,8 +124,25 @@ def cleanup_database_logs(
     from src.notification.models import Notification
     from src.notification.schemas import NotificationStatus
 
+    is_postgres = engine.dialect.name == "postgresql"
+
+    def _estimate_rows(db_session, table_name: str) -> int:
+        if is_postgres:
+            val = db_session.execute(
+                text(
+                    "SELECT GREATEST(reltuples::bigint, 0) FROM pg_class WHERE relname = :t"
+                ),
+                {"t": table_name},
+            ).scalar()
+            return int(val or 0)
+        val = db_session.execute(text(f'SELECT COUNT(*) FROM "{table_name}"')).scalar()
+        return int(val or 0)
+
     with GetDB() as db:
-        if traffic_days >= 0:
+        if traffic_days == 0 and is_postgres:
+            deleted["account_used_traffic"] = _estimate_rows(db, "account_used_traffic")
+            db.execute(text('TRUNCATE TABLE "account_used_traffic"'))
+        elif traffic_days >= 0:
             query = db.query(AccountUsedTraffic)
             if traffic_days > 0:
                 cutoff = now - timedelta(days=traffic_days)
@@ -134,7 +151,10 @@ def cleanup_database_logs(
                 query.delete(synchronize_session=False) or 0
             )
 
-        if monitoring_days >= 0:
+        if monitoring_days == 0 and is_postgres:
+            deleted["monitoring_result"] = _estimate_rows(db, "monitoring_result")
+            db.execute(text('TRUNCATE TABLE "monitoring_result"'))
+        elif monitoring_days >= 0:
             query = db.query(MonitoringResult)
             if monitoring_days > 0:
                 cutoff = now - timedelta(days=monitoring_days)
