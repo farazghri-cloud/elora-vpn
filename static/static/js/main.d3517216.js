@@ -148,16 +148,29 @@ window.openBackupModal = function() {
     modal._refreshDbStats = refreshDbStats;
     refreshDbStats();
 
-    document.getElementById("btn-cleanup-logs").onclick = function() {
-        if (!confirm("لاگ‌های قدیمی ترافیک و مانیتورینگ (قدیمی‌تر از ۷ روز) و نوتیفیکیشن‌های ارسال‌شده (قدیمی‌تر از ۳۰ روز) پاک‌سازی شوند؟ اطلاعات کاربران و حجم مصرفی اکانت‌ها تغییر نخواهد کرد.")) {
+    let btnCleanup = document.getElementById("btn-cleanup-logs");
+    let btnSelectRestore = document.getElementById("btn-select-restore");
+
+    function setBusy(isBusy) {
+        btnDoBackup.disabled = isBusy;
+        btnCleanup.disabled = isBusy;
+        btnSelectRestore.disabled = isBusy;
+        btnDoBackup.style.opacity = isBusy ? "0.6" : "1";
+        btnCleanup.style.opacity = isBusy ? "0.6" : "1";
+        btnSelectRestore.style.opacity = isBusy ? "0.6" : "1";
+    }
+
+    btnCleanup.onclick = function() {
+        if (!confirm("لاگ‌های تاریخچه ترافیک و مانیتورینگ (آزادسازی فوری فضای دیتابیس) و نوتیفیکیشن‌های قدیمی پاک‌سازی شوند؟ اطلاعات کاربران، اکانت‌ها و حجم مصرفی فعلی هیچ تغییری نخواهد کرد.")) {
             return;
         }
         let status = document.getElementById("backup-status-text");
         status.style.color = "#38bdf8";
-        status.innerText = "در حال پاک‌سازی لاگ‌های قدیمی دیتابیس...";
+        status.innerText = "در حال پاک‌سازی لاگ‌های دیتابیس و آزادسازی فضا...";
+        setBusy(true);
 
         let token = getAdminToken();
-        fetch("/api/system/cleanup-logs?traffic_days=7&monitoring_days=7&notification_days=30&vacuum=true", {
+        fetch("/api/system/cleanup-logs?traffic_days=0&monitoring_days=0&notification_days=30&vacuum=true", {
             method: "POST",
             headers: token ? { "Authorization": "Bearer " + token } : {}
         })
@@ -167,13 +180,14 @@ window.openBackupModal = function() {
         })
         .then(data => {
             status.style.color = "#34d399";
-            status.innerText = "پاک‌سازی انجام شد (" + (data.total_deleted || 0).toLocaleString() + " رکورد لاگ حذف شد).";
+            status.innerText = "پاک‌سازی کامل شد (" + (data.total_deleted || 0).toLocaleString() + " رکورد لاگ حذف و فضای دیسک آزاد شد).";
             refreshDbStats();
         })
         .catch(err => {
             status.style.color = "#f43f5e";
             status.innerText = err.message || "خطا در پاک‌سازی لاگ‌ها";
-        });
+        })
+        .finally(() => setBusy(false));
     };
 
     // Download backup logic
@@ -181,6 +195,7 @@ window.openBackupModal = function() {
         let status = document.getElementById("backup-status-text");
         status.style.color = "#38bdf8";
         status.innerText = "در حال ایجاد و دانلود فایل پشتیبان...";
+        setBusy(true);
 
         let token = getAdminToken();
         let compress = chkCompress.checked;
@@ -237,12 +252,13 @@ window.openBackupModal = function() {
         .catch(err => {
             status.style.color = "#f43f5e";
             status.innerText = err.message || "خطا در دانلود فایل پشتیبان";
-        });
+        })
+        .finally(() => setBusy(false));
     };
 
     // Restore backup logic
     let fileInput = document.getElementById("backup-file-input");
-    document.getElementById("btn-select-restore").onclick = function() {
+    btnSelectRestore.onclick = function() {
         fileInput.value = "";
         fileInput.click();
     };
@@ -264,12 +280,12 @@ window.openBackupModal = function() {
         let status = document.getElementById("backup-status-text");
         status.style.color = "#fbbf24";
         status.innerText = "در حال آپلود و بازگردانی دیتابیس... لطفاً صبور باشید.";
+        setBusy(true);
 
         let formData = new FormData();
         formData.append("file", file);
 
         let token = getAdminToken();
-        let authHeader = token ? { "Authorization": "Bearer " + token } : {};
 
         let xhr = new XMLHttpRequest();
         xhr.open("POST", "/api/system/restore", true);
@@ -293,8 +309,9 @@ window.openBackupModal = function() {
             if (xhr.status >= 200 && xhr.status < 300) {
                 status.style.color = "#34d399";
                 status.innerText = "بازگردانی با موفقیت انجام شد! پنل در حال بارگذاری مجدد است...";
-                setTimeout(() => { window.location.reload(); }, 2500);
+                setTimeout(() => { window.location.reload(); }, 3500);
             } else {
+                setBusy(false);
                 let errMsg = "خطا در بازگردانی (کد " + xhr.status + ")";
                 try {
                     let j = JSON.parse(xhr.responseText);
@@ -306,8 +323,15 @@ window.openBackupModal = function() {
         };
 
         xhr.onerror = function() {
+            setBusy(false);
             status.style.color = "#f43f5e";
             status.innerText = "خطای شبکه یا قطعی اینترنت حین ارسال فایل.";
+        };
+
+        xhr.ontimeout = function() {
+            setBusy(false);
+            status.style.color = "#f43f5e";
+            status.innerText = "زمان انتظار برای بازگردانی به پایان رسید.";
         };
 
         xhr.send(formData);

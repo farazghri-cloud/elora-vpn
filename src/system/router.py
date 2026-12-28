@@ -495,6 +495,43 @@ async def restore_backup(
         restore_success = False
         psql_bin = find_pg_tool("psql")
         sudo_bin = shutil.which("sudo")
+        scheduler_paused = False
+
+        # Pause background jobs & close idle DB connections to avoid lock waits during DROP/CREATE TABLE
+        try:
+            from src import scheduler
+            from src.database import engine
+
+            if scheduler.running:
+                scheduler.pause()
+                scheduler_paused = True
+            engine.dispose()
+        except Exception as e:
+            logger.warning(f"Pre-restore scheduler/pool pause note: {e}")
+
+        if psql_bin and sudo_bin and db_host in ("localhost", "127.0.0.1", ""):
+            try:
+                safe_db_name = db_name.replace("'", "''")
+                subprocess.run(
+                    [
+                        sudo_bin,
+                        "-n",
+                        "-u",
+                        "postgres",
+                        psql_bin,
+                        "-d",
+                        "postgres",
+                        "-c",
+                        (
+                            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                            f"WHERE datname = '{safe_db_name}' AND pid <> pg_backend_pid();"
+                        ),
+                    ],
+                    capture_output=True,
+                    timeout=15,
+                )
+            except Exception as e:
+                logger.warning(f"Pre-restore connection termination note: {e}")
 
         # 1. Pipe directly into psql as postgres superuser
         if psql_bin and sudo_bin and db_host in ("localhost", "127.0.0.1", ""):
@@ -630,8 +667,22 @@ async def restore_backup(
             }
         )
     except HTTPException:
+        if "scheduler_paused" in locals() and scheduler_paused:
+            try:
+                from src import scheduler
+
+                scheduler.resume()
+            except Exception:
+                pass
         raise
     except Exception as e:
+        if "scheduler_paused" in locals() and scheduler_paused:
+            try:
+                from src import scheduler
+
+                scheduler.resume()
+            except Exception:
+                pass
         logger.error(f"Restore exception: {e}")
         raise HTTPException(status_code=500, detail=str(e))
     finally:
