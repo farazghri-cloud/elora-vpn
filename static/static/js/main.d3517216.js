@@ -607,7 +607,13 @@ window.openTelegramBackupModal = function() {
             html += "<br/>ارسال بعدی: <strong style='color:#38bdf8;'>" + nextStr + "</strong>";
         }
         if (data.last_run_at) {
-            html += "<br/>آخرین ارسال: <span style='color:#94a3b8;'>" + data.last_run_at + "</span> — <span>" + (data.last_status || "") + "</span>";
+            let lastStr = data.last_run_at;
+            try {
+                let normalized = lastStr.endsWith(" UTC") ? lastStr.replace(" UTC", "Z").replace(" ", "T") : lastStr;
+                let parsed = new Date(normalized);
+                if (!isNaN(parsed.getTime())) lastStr = parsed.toLocaleString("fa-IR");
+            } catch(e) {}
+            html += "<br/>آخرین ارسال: <span style='color:#94a3b8;'>" + lastStr + "</span> — <span>" + (data.last_status || "") + "</span>";
         }
         liveInfo.innerHTML = html;
     }

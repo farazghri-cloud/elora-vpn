@@ -1,5 +1,5 @@
 import os
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Dict, Optional
 
 import requests
@@ -91,8 +91,26 @@ def get_telegram_backup_settings() -> Dict:
     }
 
 
+def _parse_utc_timestamp(val: str) -> Optional[datetime]:
+    if not val:
+        return None
+    raw = val.strip()
+    try:
+        if raw.endswith(" UTC"):
+            dt = datetime.strptime(raw[:-4], "%Y-%m-%d %H:%M:%S")
+            return dt.replace(tzinfo=timezone.utc)
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
 def _update_last_run(status: str):
-    now_iso = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC")
+    now_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
     try:
         with GetDB() as db:
             config_setting_service.set_setting(db, KEY_LAST_RUN_AT, now_iso)
@@ -138,7 +156,7 @@ def save_telegram_backup_settings(
         config_setting_service.set_setting(db, KEY_INCLUDE_LOGS, bool(include_logs))
         config_setting_service.set_setting(db, KEY_COMPRESS, bool(compress))
 
-    sync_telegram_backup_schedule()
+    sync_telegram_backup_schedule(reset_timer=True)
     return get_telegram_backup_settings()
 
 
@@ -261,7 +279,7 @@ def run_scheduled_telegram_backup():
         logger.error(f"Scheduled Telegram backup failed: {e}")
 
 
-def sync_telegram_backup_schedule():
+def sync_telegram_backup_schedule(reset_timer: bool = False):
     """Register, update, or remove the APScheduler job from saved DB settings."""
     from src import scheduler
 
@@ -270,16 +288,32 @@ def sync_telegram_backup_schedule():
     if settings["enabled"] and settings["bot_token"] and settings["chat_id"]:
         multiplier = 60 if settings["interval_unit"] == "minutes" else 3600
         interval_seconds = max(settings["interval_value"] * multiplier, 60)
+        now_utc = datetime.now(timezone.utc)
+
+        next_run = now_utc + timedelta(seconds=interval_seconds)
+        if not reset_timer:
+            last_dt = _parse_utc_timestamp(settings.get("last_run_at", ""))
+            if last_dt is not None:
+                due_at = last_dt + timedelta(seconds=interval_seconds)
+                if due_at <= now_utc:
+                    next_run = now_utc + timedelta(seconds=20)
+                else:
+                    next_run = due_at
+
         scheduler.add_job(
             func=run_scheduled_telegram_backup,
             id=TELEGRAM_BACKUP_JOB_ID,
             replace_existing=True,
             max_instances=1,
+            coalesce=True,
+            misfire_grace_time=300,
             trigger="interval",
             seconds=interval_seconds,
+            next_run_time=next_run,
         )
         logger.info(
-            f"Telegram auto-backup scheduled every {settings['interval_value']} {settings['interval_unit']}"
+            f"Telegram auto-backup scheduled every {settings['interval_value']} {settings['interval_unit']} "
+            f"(next run: {next_run.isoformat()})"
         )
     else:
         try:
