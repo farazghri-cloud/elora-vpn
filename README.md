@@ -520,12 +520,29 @@ sudo ./venv/bin/python main.py
 ### Recovery Procedures
 
 #### 1. Database Backup and Restore
-```bash
-# Backup database
-sudo -u postgres pg_dump elora_db > backup.sql
 
-# Restore database
-sudo -u postgres psql elora_db < backup.sql
+> **Note:** To avoid oversized backups (200MB–500MB+) caused by minute-by-minute traffic/monitoring/notification log tables (`account_used_traffic`, `monitoring_result`, `notification`), exclude log table data and compress with gzip. All essential data (users, accounts including `used_traffic`, hosts, inbounds, orders, payments, settings) is preserved intact.
+
+```bash
+# Recommended: Lightweight compressed backup (excludes bulky log table data, keeps schemas)
+sudo -u postgres pg_dump \
+  --clean --if-exists --no-owner --no-privileges \
+  --exclude-table-data='*.account_used_traffic' \
+  --exclude-table-data='*.monitoring_result' \
+  --exclude-table-data='*.notification' \
+  elora_db | gzip -6 > /opt/elora-vpn/backup.sql.gz
+
+# Or use the built-in helper script
+sudo bash /opt/elora-vpn/scripts/backup.sh
+
+# Restore from compressed backup (.sql.gz)
+gunzip -c /opt/elora-vpn/backup.sql.gz | sudo -u postgres psql -d elora_db
+
+# Or restore via helper script (supports both .sql and .sql.gz)
+sudo bash /opt/elora-vpn/scripts/backup.sh --restore /opt/elora-vpn/backup.sql.gz
+
+# Restore from plain .sql backup
+sudo -u postgres psql -d elora_db < /opt/elora-vpn/backup.sql
 ```
 
 #### 2. Configuration Backup

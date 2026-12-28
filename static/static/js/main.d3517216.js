@@ -25,7 +25,11 @@ window.openBackupModal = function() {
     }
 
     let existing = document.getElementById("backup-restore-modal");
-    if (existing) { existing.style.display = "flex"; return; }
+    if (existing) {
+        existing.style.display = "flex";
+        if (typeof existing._refreshDbStats === "function") existing._refreshDbStats();
+        return;
+    }
 
     let modal = document.createElement("div");
     modal.id = "backup-restore-modal";
@@ -43,37 +47,55 @@ window.openBackupModal = function() {
     modal.style.fontFamily = "Vazirmatn, Segoe UI, sans-serif";
 
     modal.innerHTML = `
-        <div style="background: #1e293b; color: #f8fafc; border: 1px solid rgba(255,255,255,0.12); border-radius: 20px; width: 90%; max-width: 460px; padding: 26px; box-shadow: 0 20px 40px rgba(0,0,0,0.6); position: relative; direction: rtl;">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; border-bottom: 1px solid rgba(255,255,255,0.08); padding-bottom: 14px;">
+        <div style="background: #1e293b; color: #f8fafc; border: 1px solid rgba(255,255,255,0.12); border-radius: 20px; width: 92%; max-width: 500px; max-height: 92vh; overflow-y: auto; padding: 24px; box-shadow: 0 20px 40px rgba(0,0,0,0.6); position: relative; direction: rtl;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; border-bottom: 1px solid rgba(255,255,255,0.08); padding-bottom: 12px;">
                 <div style="display: flex; align-items: center; gap: 10px;">
                     <span style="font-size: 1.5rem;">💾</span>
-                    <h3 style="margin: 0; font-size: 1.2rem; font-weight: 700; color: #38bdf8;">پشتیبان‌گیری و بازگردانی دیتابیس</h3>
+                    <h3 style="margin: 0; font-size: 1.15rem; font-weight: 700; color: #38bdf8;">پشتیبان‌گیری و بازگردانی دیتابیس</h3>
                 </div>
                 <button id="close-backup-modal-btn" style="background: none; border: none; color: #94a3b8; font-size: 1.5rem; cursor: pointer; line-height: 1;">&times;</button>
             </div>
+
+            <!-- DB Stats & Log Cleanup Bar -->
+            <div id="db-stats-box" style="background: rgba(15, 23, 42, 0.55); border: 1px solid rgba(56, 189, 248, 0.2); border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; font-size: 0.78rem; color: #cbd5e1;">
+                <div id="db-stats-summary" style="margin-bottom: 8px; line-height: 1.6;">در حال بررسی حجم دیتابیس...</div>
+                <button id="btn-cleanup-logs" style="width: 100%; padding: 7px 12px; border-radius: 8px; border: 1px solid rgba(52, 211, 153, 0.35); background: rgba(16, 185, 129, 0.12); color: #34d399; font-weight: 600; font-size: 0.78rem; cursor: pointer; transition: all 0.2s;">
+                    🧹 پاک‌سازی لاگ‌های قدیمی دیتابیس (بدون حذف اطلاعات کاربران)
+                </button>
+            </div>
             
-            <div style="display: flex; flex-direction: column; gap: 16px;">
+            <div style="display: flex; flex-direction: column; gap: 14px;">
                 <!-- Download Card -->
                 <div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06); border-radius: 14px; padding: 16px;">
                     <div style="font-weight: 600; font-size: 0.95rem; margin-bottom: 6px; color: #38bdf8;">📥 دانلود فایل پشتیبان (Backup)</div>
-                    <p style="font-size: 0.8rem; color: #94a3b8; margin: 0 0 12px 0; line-height: 1.5;">تهیه نسخه پشتیبان کامل از تمامی کاربران، اکانت‌ها، هاست‌ها و تنظیمات دیتابیس.</p>
+                    <p style="font-size: 0.78rem; color: #94a3b8; margin: 0 0 10px 0; line-height: 1.55;">تهیه نسخه پشتیبان سبک از تمامی کاربران، اکانت‌ها، حجم مصرفی، هاست‌ها، سفارش‌ها و تنظیمات (جداول حجیم لاگ به‌صورت پیش‌فرض حذف می‌شوند).</p>
+                    <div style="display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; font-size: 0.78rem; color: #cbd5e1;">
+                        <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                            <input type="checkbox" id="chk-backup-compress" checked style="accent-color: #38bdf8; cursor: pointer;" />
+                            <span>فشرده‌سازی فایل (.sql.gz — تا ۹۰٪ حجم کمتر)</span>
+                        </label>
+                        <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                            <input type="checkbox" id="chk-backup-include-logs" style="accent-color: #f59e0b; cursor: pointer;" />
+                            <span>شامل لاگ‌های تاریخچه ترافیک و نوتیفیکیشن (حجم بیشتر)</span>
+                        </label>
+                    </div>
                     <button id="btn-do-backup" style="width: 100%; padding: 10px 16px; border-radius: 10px; border: none; background: linear-gradient(135deg, #0284c7, #2563eb); color: #fff; font-weight: 700; font-size: 0.88rem; cursor: pointer; transition: all 0.2s;">
-                        دانلود backup.sql
+                        دانلود بکاپ سبک (backup.sql.gz)
                     </button>
                 </div>
 
                 <!-- Restore Card -->
                 <div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06); border-radius: 14px; padding: 16px;">
                     <div style="font-weight: 600; font-size: 0.95rem; margin-bottom: 6px; color: #f59e0b;">📤 بازگردانی پشتیبان (Restore)</div>
-                    <p style="font-size: 0.8rem; color: #94a3b8; margin: 0 0 12px 0; line-height: 1.5;">انتخاب فایل backup.sql قبلی و بازگردانی تمامی اطلاعات روی پنل.</p>
-                    <input type="file" id="backup-file-input" accept=".sql" style="display: none;" />
+                    <p style="font-size: 0.78rem; color: #94a3b8; margin: 0 0 12px 0; line-height: 1.5;">انتخاب فایل پشتیبان قبلی (.sql.gz یا .sql) و بازگردانی تمامی اطلاعات روی پنل.</p>
+                    <input type="file" id="backup-file-input" accept=".sql,.gz,.sql.gz" style="display: none;" />
                     <button id="btn-select-restore" style="width: 100%; padding: 10px 16px; border-radius: 10px; border: 1px dashed rgba(245, 158, 11, 0.4); background: rgba(245, 158, 11, 0.1); color: #fbbf24; font-weight: 700; font-size: 0.88rem; cursor: pointer; transition: all 0.2s;">
-                        انتخاب فایل و بازگردانی
+                        انتخاب فایل (.sql.gz یا .sql) و بازگردانی
                     </button>
                 </div>
             </div>
 
-            <div id="backup-status-text" style="margin-top: 16px; font-size: 0.82rem; text-align: center; min-height: 20px; font-weight: 600;"></div>
+            <div id="backup-status-text" style="margin-top: 14px; font-size: 0.82rem; text-align: center; min-height: 20px; font-weight: 600;"></div>
         </div>
     `;
 
@@ -87,52 +109,130 @@ window.openBackupModal = function() {
         if (e.target === modal) modal.style.display = "none";
     };
 
+    let chkCompress = document.getElementById("chk-backup-compress");
+    let chkIncludeLogs = document.getElementById("chk-backup-include-logs");
+    let btnDoBackup = document.getElementById("btn-do-backup");
+
+    function updateBackupBtnLabel() {
+        let ext = chkCompress.checked ? ".sql.gz" : ".sql";
+        let label = chkIncludeLogs.checked ? "بکاپ کامل" : "بکاپ سبک";
+        btnDoBackup.innerText = "دانلود " + label + " (backup" + ext + ")";
+    }
+    chkCompress.onchange = updateBackupBtnLabel;
+    chkIncludeLogs.onchange = updateBackupBtnLabel;
+
+    function formatSize(bytes) {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+        return (bytes / (1024 * 1024)).toFixed(2) + " MB";
+    }
+
+    function refreshDbStats() {
+        let summaryEl = document.getElementById("db-stats-summary");
+        let token = getAdminToken();
+        fetch("/api/system/db-stats", {
+            headers: token ? { "Authorization": "Bearer " + token } : {}
+        })
+        .then(res => res.ok ? res.json() : Promise.reject())
+        .then(data => {
+            summaryEl.innerHTML =
+                "حجم کل دیتابیس: <strong style='color:#38bdf8;'>" + data.total_size_mb + " MB</strong>" +
+                " &nbsp;|&nbsp; داده‌های اصلی: <strong style='color:#34d399;'>" + data.core_size_mb + " MB</strong>" +
+                " &nbsp;|&nbsp; جداول لاگ: <strong style='color:#fbbf24;'>" + data.log_tables_size_mb + " MB</strong>";
+        })
+        .catch(() => {
+            let box = document.getElementById("db-stats-box");
+            if (box) box.style.display = "none";
+        });
+    }
+    modal._refreshDbStats = refreshDbStats;
+    refreshDbStats();
+
+    document.getElementById("btn-cleanup-logs").onclick = function() {
+        if (!confirm("لاگ‌های قدیمی ترافیک و مانیتورینگ (قدیمی‌تر از ۷ روز) و نوتیفیکیشن‌های ارسال‌شده (قدیمی‌تر از ۳۰ روز) پاک‌سازی شوند؟ اطلاعات کاربران و حجم مصرفی اکانت‌ها تغییر نخواهد کرد.")) {
+            return;
+        }
+        let status = document.getElementById("backup-status-text");
+        status.style.color = "#38bdf8";
+        status.innerText = "در حال پاک‌سازی لاگ‌های قدیمی دیتابیس...";
+
+        let token = getAdminToken();
+        fetch("/api/system/cleanup-logs?traffic_days=7&monitoring_days=7&notification_days=30&vacuum=true", {
+            method: "POST",
+            headers: token ? { "Authorization": "Bearer " + token } : {}
+        })
+        .then(res => {
+            if (!res.ok) return res.json().then(j => { throw new Error(j.detail || "خطا در پاک‌سازی لاگ‌ها"); });
+            return res.json();
+        })
+        .then(data => {
+            status.style.color = "#34d399";
+            status.innerText = "پاک‌سازی انجام شد (" + (data.total_deleted || 0).toLocaleString() + " رکورد لاگ حذف شد).";
+            refreshDbStats();
+        })
+        .catch(err => {
+            status.style.color = "#f43f5e";
+            status.innerText = err.message || "خطا در پاک‌سازی لاگ‌ها";
+        });
+    };
+
     // Download backup logic
-    document.getElementById("btn-do-backup").onclick = function() {
+    btnDoBackup.onclick = function() {
         let status = document.getElementById("backup-status-text");
         status.style.color = "#38bdf8";
         status.innerText = "در حال ایجاد و دانلود فایل پشتیبان...";
 
         let token = getAdminToken();
-        let downloadUrl = "/api/system/backup?token=" + encodeURIComponent(token);
+        let compress = chkCompress.checked;
+        let includeLogs = chkIncludeLogs.checked;
+        let qs = "compress=" + compress + "&include_logs=" + includeLogs + "&token=" + encodeURIComponent(token);
+        let downloadUrl = "/api/system/backup?" + qs;
+        let fallbackFilename = compress ? "backup.sql.gz" : "backup.sql";
 
         fetch(downloadUrl, {
             headers: token ? { "Authorization": "Bearer " + token } : {}
         })
         .then(async res => {
+            let finalRes = res;
             if (!res.ok) {
-                let res2 = await fetch("/api/backup?token=" + encodeURIComponent(token), {
+                let res2 = await fetch("/api/backup?" + qs, {
                     headers: token ? { "Authorization": "Bearer " + token } : {}
                 });
-                if (res2.ok) return res2.blob();
-
-                let errDetail = "";
-                try {
-                    let j = await res.json();
-                    errDetail = j.detail || "";
-                } catch(e) {
+                if (res2.ok) {
+                    finalRes = res2;
+                } else {
+                    let errDetail = "";
                     try {
-                        let j2 = await res2.json();
-                        errDetail = j2.detail || "";
-                    } catch(e2) {}
+                        let j = await res.json();
+                        errDetail = j.detail || "";
+                    } catch(e) {
+                        try {
+                            let j2 = await res2.json();
+                            errDetail = j2.detail || "";
+                        } catch(e2) {}
+                    }
+                    throw new Error(errDetail || ("خطا در ایجاد بکاپ (کد " + res.status + ")"));
                 }
-                throw new Error(errDetail || ("خطا در ایجاد بکاپ (کد " + res.status + ")"));
             }
-            return res.blob();
+            let cd = finalRes.headers.get("Content-Disposition") || "";
+            let match = cd.match(/filename="?([^"]+)"?/i);
+            let filename = (match && match[1]) ? match[1] : fallbackFilename;
+            let blob = await finalRes.blob();
+            return { blob, filename };
         })
-        .then(blob => {
+        .then(({ blob, filename }) => {
             let url = window.URL.createObjectURL(blob);
             let a = document.createElement("a");
             a.style.display = "none";
             a.href = url;
-            a.download = "backup.sql";
+            a.download = filename;
             document.body.appendChild(a);
             a.click();
             window.URL.revokeObjectURL(url);
             document.body.removeChild(a);
 
             status.style.color = "#34d399";
-            status.innerText = "فایل backup.sql با موفقیت دریافت و ذخیره شد.";
+            status.innerText = "فایل " + filename + " (" + formatSize(blob.size) + ") با موفقیت ذخیره شد.";
         })
         .catch(err => {
             status.style.color = "#f43f5e";
@@ -151,8 +251,9 @@ window.openBackupModal = function() {
         let file = e.target.files[0];
         if (!file) return;
 
-        if (!file.name.endsWith(".sql")) {
-            alert("لطفاً فقط فایل با پسوند .sql انتخاب کنید.");
+        let lowerName = file.name.toLowerCase();
+        if (!lowerName.endsWith(".sql") && !lowerName.endsWith(".gz")) {
+            alert("لطفاً فقط فایل با پسوند .sql یا .sql.gz انتخاب کنید.");
             return;
         }
 
