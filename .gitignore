@@ -4,3 +4,6 @@
 /src/db.sqlite3
 **/__pycache__
 /pyqrcode/*.png
+/backups/
+backup.sql
+backup.sql.gz

@@ -149,3 +149,15 @@ REFERRAL_ORDER_SCORE_PERCENT = config(
 CLUB_CAMPAIGN_RUN_CRON = config("CLUB_CAMPAIGN_RUN_CRON", cast=str, default="0 * * * *")
 
 WEB_APP_URL = config("WEB_APP_URL", cast=str, default="")
+
+ENABLE_LOG_CLEANUP_JOB = config("ENABLE_LOG_CLEANUP_JOB", cast=bool, default=True)
+LOG_CLEANUP_INTERVAL = config("LOG_CLEANUP_INTERVAL", cast=int, default=86400)
+TRAFFIC_LOG_RETENTION_DAYS = config(
+    "TRAFFIC_LOG_RETENTION_DAYS", cast=int, default=7
+)
+MONITORING_LOG_RETENTION_DAYS = config(
+    "MONITORING_LOG_RETENTION_DAYS", cast=int, default=7
+)
+NOTIFICATION_LOG_RETENTION_DAYS = config(
+    "NOTIFICATION_LOG_RETENTION_DAYS", cast=int, default=30
+)
