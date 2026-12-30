@@ -28,9 +28,11 @@ def test_host_connection(
 
     try:
         xui = XUI(host=HostResponse.from_orm(db_host))
+        version_label = getattr(xui.api, "api_version_label", "")
+        suffix = f" ({version_label})" if version_label else ""
         return {
             "result": "OK",
-            "message": f"Successfully connected to host '{db_host.name}'",
+            "message": f"Successfully connected to host '{db_host.name}'{suffix}",
         }
     except Exception as error:
         # Extract specific error information

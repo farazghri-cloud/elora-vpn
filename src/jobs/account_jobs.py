@@ -56,7 +56,9 @@ def delete_client_in_all_inbounds(db, db_account: Account):
 
         if client_stat is not None:
             deleted = xui.api.delete_client(
-                inbound_id=inbound.key, uuid=db_account.uuid
+                inbound_id=inbound.key,
+                uuid=db_account.uuid,
+                email=account_unique_email,
             )
             if not deleted:
                 logger.error("Error in delete account in this inbound!")
@@ -201,7 +203,9 @@ def clean_up_inbounds():
                             f"Try to delete client with email {client_email} in this inbound!"
                         )
                         deleted = xui.api.delete_client(
-                            inbound_id=inbound.key, uuid=uuid
+                            inbound_id=inbound.key,
+                            uuid=uuid,
+                            email=client_email,
                         )
                         if not deleted:
                             logger.error(
